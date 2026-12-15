@@ -140,7 +140,15 @@ create a `CMakeUserPresets.json` (gitignored) that pins `CMAKE_TOOLCHAIN_FILE` t
 your vcpkg and select the resulting local preset — otherwise VS reconfigures
 against the wrong vcpkg and rebuilds every dependency.
 
-Note: the flatboi SLIM flattening tool (PaStiX-based) is not available on Windows; Docker or WSL still covers that workflow.
+`flatboi` uses PaStiX by default on Linux and macOS. Native Windows (MSYS2 UCRT64) can opt in to the Eigen sparse LDLT backend without building PaStiX. Configure with `cmake --preset ci-windows-mingw -DVC_BUILD_FLATBOI=ON -DFLATBOI_USE_PASTIX=OFF -DFLATBOI_BUILD_SLIM_TESTS=ON`, then run `cmake --build build/ci-windows-mingw --target flatboi check_slim_assembly`. On Linux, `-DFLATBOI_USE_PASTIX=OFF` also enables the Eigen backend. PaStiX remains the default on supported systems; no speed or large-mesh memory advantage is claimed for Eigen.
+
+Example from the repository root, using the existing PHerc 0172 test segment:
+
+```sh
+volume-cartographer/build/ci-windows-mingw/bin/flatboi.exe volume-cartographer/core/test/data/segments/20241113070770 --output=flat-test 2
+```
+
+This writes a flattened tifxyz surface. A two-iteration smoke test is not a full-scroll quality evaluation.
 
 #### macOS
 
