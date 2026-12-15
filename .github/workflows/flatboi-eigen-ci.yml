@@ -1,0 +1,114 @@
+name: Flatboi solver verification
+on:
+  push:
+    branches: [feat/flatboi-eigen-backend]
+    paths:
+      - 'volume-cartographer/libs/flatboi/**'
+      - 'volume-cartographer/libs/libigl_changes/**'
+      - '.github/workflows/flatboi-eigen-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/scrollprize/villa/volume-cartographer@sha256:9407753393547c422c9689cb8da6b6f4415cc91ad8fa4d89eb476a3df540d7f8
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        solver: ['ON', 'OFF']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install upstream build dependencies
+        env:
+          AGENTS_ALLOW_INSTALL: '1'
+        run: bash volume-cartographer/scripts/install_build_deps.sh minimal-build
+      - name: Configure and compile
+        working-directory: volume-cartographer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/verify-flatboi -G Ninja \
+            -DCMAKE_BUILD_TYPE=QuickBuild -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_Fortran_COMPILER=flang \
+            -DCMAKE_AUTOGEN_PARALLEL=2 -DVC_QUICKBUILD_OPT_LEVEL=0 \
+            -DVC_TESTING=OFF -DVC_BUILD_APPS=OFF -DVC_BUILD_FLATBOI=ON \
+            -DFLATBOI_BUILD_SLIM_TESTS=ON -DFLATBOI_USE_PASTIX=${{ matrix.solver }}
+          cmake --build build/verify-flatboi --target flatboi check_slim_assembly -j2
+      - name: Real segment smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          exe=$(find volume-cartographer/build/verify-flatboi -type f -name flatboi -print -quit)
+          test -n "$exe"
+          PASTIX_NUM_THREADS=2 OMP_NUM_THREADS=2 "$exe" \
+            volume-cartographer/core/test/data/segments/20241113070770 \
+            --output=results/flat 2 2>&1 | tee results/flatboi.log
+          for axis in x y z; do test -s "results/flat/$axis.tif"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-pastix-${{ matrix.solver }}
+          path: results/flatboi.log
+          if-no-files-found: warn
+          retention-days: 7
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ScrollPrize/vc3d-deps
+          ref: d84dfa0745dd2debbcec2126117878b241ffdb7f
+          path: vc3d-deps
+      - uses: oras-project/setup-oras@v1
+      - name: Restore upstream MSYS2 dependencies
+        shell: pwsh
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          $env:GHCR_TOKEN | oras login ghcr.io -u '${{ github.actor }}' --password-stdin
+          if ($LASTEXITCODE -ne 0) { throw 'GHCR login failed' }
+          oras pull ghcr.io/scrollprize/vc3d-deps/windows:sha-d84dfa0745dd2debbcec2126117878b241ffdb7f -o $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'GHCR pull failed' }
+          & "$env:GITHUB_WORKSPACE\vc3d-deps\windows\restore.ps1" -Archive "$env:RUNNER_TEMP\vc3d-windows-ucrt64.7z"
+      - name: Build and run regression suite
+        working-directory: volume-cartographer
+        shell: C:\msys64\usr\bin\bash.exe -leo pipefail {0}
+        env:
+          MSYSTEM: UCRT64
+          CHERE_INVOKING: '1'
+        run: |
+          set -euo pipefail
+          export PATH=/ucrt64/bin:/usr/bin:$PATH
+          pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-concurrentqueue mingw-w64-ucrt-x86_64-blosc2
+          cmake --preset ci-windows-mingw -DVC_BUILD_FLATBOI=ON -DFLATBOI_USE_PASTIX=OFF -DFLATBOI_BUILD_SLIM_TESTS=ON -DVC_TESTING=OFF
+          cmake --build build/ci-windows-mingw --target flatboi check_slim_assembly -j2
+      - name: Real segment smoke test
+        shell: C:\msys64\usr\bin\bash.exe -leo pipefail {0}
+        env:
+          MSYSTEM: UCRT64
+          CHERE_INVOKING: '1'
+        run: |
+          set -euo pipefail
+          export PATH=/ucrt64/bin:/usr/bin:$PATH
+          mkdir -p results
+          exe=$(find volume-cartographer/build/ci-windows-mingw -type f -name flatboi.exe -print -quit)
+          test -n "$exe"
+          OMP_NUM_THREADS=2 "$exe" volume-cartographer/core/test/data/segments/20241113070770 --output=results/flat 2 2>&1 | tee results/flatboi.log
+          for axis in x y z; do test -s "results/flat/$axis.tif"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-eigen
+          path: results/flatboi.log
+          if-no-files-found: warn
+          retention-days: 7
