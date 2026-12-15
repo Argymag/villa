@@ -37,7 +37,11 @@
 #include "vc/core/util/SurfaceMeshing.hpp"
 #include <vc_object_store/Uuid.hpp>
 
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 #if defined(__APPLE__)
 #include <dlfcn.h>
 #endif
@@ -1016,7 +1020,12 @@ static int run_store(const StoreToolOptions& output, const std::string& source, 
   StoreSurfaces store(output.store, "flatboi");
   // With --volume-uuid the surface is flattened in that volume's voxels.
   const auto surface = store.load(source, true, output.volume);
-  const fs::path report_dir = fs::temp_directory_path() / ("flatboi-" + source + "-" + std::to_string(::getpid()));
+#ifdef _WIN32
+  const int current_pid = ::_getpid();
+#else
+  const int current_pid = ::getpid();
+#endif
+  const fs::path report_dir = fs::temp_directory_path() / ("flatboi-" + source + "-" + std::to_string(current_pid));
   fs::create_directories(report_dir);
   const auto flat = flatten(*surface, opt, report_dir / "slim.obj", source);
   if (!flat) return 3;

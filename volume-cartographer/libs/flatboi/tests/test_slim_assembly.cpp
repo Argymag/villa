@@ -1,4 +1,5 @@
 #include <igl/slim.h>
+#include <igl/eigen_ldlt_solver.h>
 #include <igl/readOBJ.h>
 #include "vc_test.hpp"
 #include <algorithm>
@@ -451,6 +452,128 @@ TEST_CASE("PaStiX default thread count stays within the CPUs the process may use
     require(requested == 3, "PASTIX_NUM_THREADS no longer overrides the default");
 }
 #endif
+
+TEST_CASE("EigenSlimLDLT solves SLIM systems with verified residuals")
+{
+    for_each_energy([](auto energy) {
+        igl::SLIMData s;
+        initialize(s, false, energy);
+        igl::slim::update_weights_and_closest_rotations(s, s.V_o);
+        Eigen::SparseMatrix<double> L;
+        igl::slim::build_linear_system(s, L);
+        igl::EigenSlimLDLT eigen_solver;
+        eigen_solver.analyzePattern(L);
+        eigen_solver.factorize(L);
+        const Eigen::VectorXd x_eigen = eigen_solver.solve(s.rhs);
+        igl::EigenSlimLDLT::verifyResidual(L, s.rhs, x_eigen, 1e-10, 1e-12);
+#ifdef PASTIX6
+        igl::Pastix6LLT pastix_solver;
+        pastix_solver.analyzePattern(L);
+        pastix_solver.factorize(L);
+        const Eigen::VectorXd x_pastix = pastix_solver.solve(s.rhs);
+        igl::EigenSlimLDLT::verifyResidual(L, s.rhs, x_pastix, 1e-10, 1e-12);
+        Eigen::MatrixXd uv_eigen(s.v_n, s.dim), uv_pastix(s.v_n, s.dim);
+        for (int i = 0; i < s.dim; ++i) {
+            uv_eigen.col(i) = x_eigen.block(i * s.v_n, 0, s.v_n, 1);
+            uv_pastix.col(i) = x_pastix.block(i * s.v_n, 0, s.v_n, 1);
+        }
+        const double e_eigen = igl::slim::compute_energy(s, uv_eigen);
+        const double e_pastix = igl::slim::compute_energy(s, uv_pastix);
+        require(std::isfinite(e_eigen) && std::isfinite(e_pastix), "Nonfinite SLIM energy");
+        require(std::abs(e_eigen - e_pastix) / std::max(std::abs(e_pastix), 1.0) < 1e-8,
+                "EigenSlimLDLT and Pastix6LLT energies diverged");
+#endif
+    });
+}
+
+TEST_CASE("EigenSlimLDLT detects sparsity changes with identical shape and nnz")
+{
+    auto make_spd = [](int a, int b, double diag_val, double off_val) {
+        Eigen::SparseMatrix<double> m(4, 4);
+        std::vector<Eigen::Triplet<double>> t;
+        for (int i = 0; i < 4; ++i) t.emplace_back(i, i, diag_val);
+        t.emplace_back(a, b, off_val);
+        t.emplace_back(b, a, off_val);
+        t.emplace_back(2, 3, -0.25);
+        t.emplace_back(3, 2, -0.25);
+        m.setFromTriplets(t.begin(), t.end());
+        m.makeCompressed();
+        return m;
+    };
+    const auto m1 = make_spd(0, 1, 4.0, -0.5);
+    const auto m2 = make_spd(0, 2, 4.0, -0.5);
+    const auto m3 = make_spd(0, 2, 6.0, -0.75);
+    require(m1.nonZeros() == 8 && m2.nonZeros() == 8 && m3.nonZeros() == 8, "Equal nnz fixture");
+    Eigen::VectorXd rhs(4);
+    rhs << 1.0, -2.0, 3.0, 0.5;
+    igl::EigenSlimLDLT solver;
+    solver.analyzePattern(m1);
+    for (const auto* m : {&m1, &m2, &m3}) {
+        solver.factorize(*m);
+        igl::EigenSlimLDLT::verifyResidual(*m, rhs, solver.solve(rhs), 1e-12, 1e-12);
+        require(solver.patternAnalysisCount() == (m == &m1 ? 1 : 2), "Incorrect symbolic analysis count");
+    }
+}
+
+TEST_CASE("EigenSlimLDLT rejects invalid systems and recovers")
+{
+    Eigen::SparseMatrix<double> laplacian(4, 4);
+    std::vector<Eigen::Triplet<double>> t = {
+        {0,0,1.0}, {0,1,-1.0}, {1,0,-1.0}, {1,1,2.0},
+        {1,2,-1.0}, {2,1,-1.0}, {2,2,2.0}, {2,3,-1.0},
+        {3,2,-1.0}, {3,3,1.0}
+    };
+    laplacian.setFromTriplets(t.begin(), t.end());
+    laplacian.makeCompressed();
+    Eigen::VectorXd rhs = Eigen::VectorXd::Ones(4);
+    const Eigen::VectorXd shifted_fake = Eigen::VectorXd::Constant(4, 1.0 / 1.5e-10);
+    rejects<std::runtime_error>(
+        [&] { igl::EigenSlimLDLT::verifyResidual(laplacian, rhs, shifted_fake); },
+        "residual check failed");
+    Eigen::SparseMatrix<double> spd = laplacian;
+    spd.diagonal().array() += 1.0;
+    igl::EigenSlimLDLT solver;
+    solver.factorize(spd);
+    igl::EigenSlimLDLT::verifyResidual(spd, rhs, solver.solve(rhs), 1e-12, 1e-12);
+    rejects<std::runtime_error>([&] { solver.factorize(laplacian); }, "EigenSlimLDLT:");
+    require(!solver.isFactorized(), "Invalid factorization retained");
+    rejects<std::logic_error>([&] { (void)solver.solve(rhs); }, "without a valid factorization");
+    Eigen::SparseMatrix<double> bad = spd;
+    bad.coeffRef(0, 0) = std::numeric_limits<double>::quiet_NaN();
+    rejects<std::runtime_error>([&] { solver.factorize(bad); }, "nonfinite matrix");
+    rejects<std::logic_error>([&] { (void)solver.solve(rhs); }, "without a valid factorization");
+    solver.factorize(spd);
+    igl::EigenSlimLDLT::verifyResidual(spd, rhs, solver.solve(rhs), 1e-12, 1e-12);
+    rhs(2) = std::numeric_limits<double>::infinity();
+    rejects<std::runtime_error>([&] { (void)solver.solve(rhs); }, "nonfinite RHS");
+}
+
+TEST_CASE("SLIM free-boundary solve maintains energy descent, positive orientation and cached solver")
+{
+    Eigen::MatrixXd v(4, 3), uv(4, 2), bc(0, 2);
+    Eigen::MatrixXi f(2, 3);
+    Eigen::VectorXi b(0);
+    v << 0.,0.,0., 1.2,0.,0.05, 1.1,1.,0.09, 0.,1.15,-0.02;
+    uv << 0.,0., 1.4,0.1, 1.2,1.3, -0.1,1.25;
+    f << 0,1,2, 0,2,3;
+    igl::SLIMData s;
+    igl::slim_precompute(v, f, uv, s, igl::MappingEnergyType::SYMMETRIC_DIRICHLET, b, bc, 0.);
+    const double e0 = s.energy;
+    igl::slim_solve(s, 1);
+    const auto* cached_solver = s.cache.solver.get();
+    require(cached_solver != nullptr, "Solver cache was not populated");
+    igl::slim_solve(s, 5);
+    require(s.cache.solver.get() == cached_solver, "Solver cache was reallocated");
+#ifndef PASTIX6
+    require(cached_solver->patternAnalysisCount() == 1, "Repeated symbolic analysis");
+#endif
+    require(s.V_o.allFinite() && s.energy <= e0 + 1e-12, "Invalid solution or increased energy");
+    igl::slim::compute_jacobians(s, s.V_o);
+    for (int face = 0; face < s.Ji.rows(); ++face) {
+        const double det_j = s.Ji(face, 0)*s.Ji(face, 3) - s.Ji(face, 1)*s.Ji(face, 2);
+        require(std::isfinite(det_j) && det_j > 0., "Inverted or degenerate triangle");
+    }
+}
 
 std::pair<Eigen::Index, Eigen::Index> check_real_surface(const char* path)
 {

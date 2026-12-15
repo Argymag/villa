@@ -134,11 +134,14 @@ namespace igl
          topology has the same vertex, face and nonzero counts. */
       if (!s.cache.solver)
       {
-        s.cache.solver=std::make_unique<igl::Pastix6LLT>();
+        s.cache.solver=std::make_unique<igl::slim::LinearSolver>();
         s.cache.solver->analyzePattern(L);
       }
       s.cache.solver->factorize(L);
       Uc = s.cache.solver->solve(s.rhs);
+#ifndef PASTIX6
+      igl::EigenSlimLDLT::verifyResidual(L, s.rhs, Uc);
+#endif
       for (int i = 0; i < s.dim; i++)
         uv.col(i) = Uc.block(i * s.v_n, 0, s.v_n, 1);
 

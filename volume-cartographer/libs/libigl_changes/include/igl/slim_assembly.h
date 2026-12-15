@@ -13,6 +13,8 @@
 #include <vector>
 #ifdef PASTIX6
 #include "pastix6_solver.h"
+#else
+#include "eigen_ldlt_solver.h"
 #endif
 
 namespace igl::slim
@@ -155,11 +157,14 @@ struct TriangleAssembly {
 
 /* Copies retain the SLIM problem but rebuild mutable numerical caches.
    Moves transfer ownership. Destruction releases both assembly and solver. */
+#ifdef PASTIX6
+using LinearSolver = igl::Pastix6LLT;
+#else
+using LinearSolver = igl::EigenSlimLDLT;
+#endif
 struct Cache {
     std::unique_ptr<detail::TriangleAssembly> triangles;
-#ifdef PASTIX6
-    std::unique_ptr<igl::Pastix6LLT> solver;
-#endif
+    std::unique_ptr<LinearSolver> solver;
     Cache() = default;
     Cache(const Cache&) {}
     Cache& operator=(const Cache& other)
