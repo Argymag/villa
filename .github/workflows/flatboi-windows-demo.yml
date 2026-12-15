@@ -1,0 +1,139 @@
+name: Flatboi Windows personal verification
+on:
+  push:
+    branches: [feat/flatboi-eigen-backend]
+    paths: ['.github/workflows/flatboi-windows-demo.yml']
+permissions:
+  contents: read
+  packages: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ScrollPrize/vc3d-deps
+          ref: d84dfa0745dd2debbcec2126117878b241ffdb7f
+          path: vc3d-deps
+      - uses: oras-project/setup-oras@v1
+      - name: Restore upstream MSYS2 dependencies
+        shell: pwsh
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          $env:GHCR_TOKEN | oras login ghcr.io -u '${{ github.actor }}' --password-stdin
+          if ($LASTEXITCODE -ne 0) { throw 'GHCR login failed' }
+          oras pull ghcr.io/scrollprize/vc3d-deps/windows:sha-d84dfa0745dd2debbcec2126117878b241ffdb7f -o $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'GHCR pull failed' }
+          & "$env:GITHUB_WORKSPACE\vc3d-deps\windows\restore.ps1" -Archive "$env:RUNNER_TEMP\vc3d-windows-ucrt64.7z"
+      - name: Build and run regression suite
+        working-directory: volume-cartographer
+        shell: C:\msys64\usr\bin\bash.exe -leo pipefail {0}
+        env:
+          MSYSTEM: UCRT64
+          CHERE_INVOKING: '1'
+        run: |
+          set -euo pipefail
+          export PATH=/ucrt64/bin:/usr/bin:$PATH
+          pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-concurrentqueue mingw-w64-ucrt-x86_64-blosc2
+          cmake --preset ci-windows-mingw -DVC_BUILD_FLATBOI=ON -DFLATBOI_USE_PASTIX=OFF -DFLATBOI_BUILD_SLIM_TESTS=ON -DVC_TESTING=OFF
+          cmake --build build/ci-windows-mingw --target flatboi check_slim_assembly -j2
+      - name: Real segment smoke test
+        shell: C:\msys64\usr\bin\bash.exe -leo pipefail {0}
+        env:
+          MSYSTEM: UCRT64
+          CHERE_INVOKING: '1'
+        run: |
+          set -euo pipefail
+          export PATH=/ucrt64/bin:/usr/bin:$PATH
+          mkdir -p results
+          exe=$(find volume-cartographer/build/ci-windows-mingw -type f -name flatboi.exe -print -quit)
+          test -n "$exe"
+          OMP_NUM_THREADS=2 "$exe" volume-cartographer/core/test/data/segments/20241113070770 --output=results/flat 2 2>&1 | tee results/flatboi.log
+          for axis in x y z; do test -s "results/flat/$axis.tif"; done
+      - name: Prepare portable test bundle
+        shell: C:\msys64\usr\bin\bash.exe -leo pipefail {0}
+        env:
+          MSYSTEM: UCRT64
+          CHERE_INVOKING: '1'
+        run: |
+          set -euo pipefail
+          export PATH=/ucrt64/bin:/usr/bin:$PATH
+          mkdir -p personal-test/bin personal-test/licenses
+          exe=$(find volume-cartographer/build/ci-windows-mingw -type f -name flatboi.exe -print -quit)
+          test -n "$exe"
+          cp "$exe" personal-test/bin/
+          export FLATBOI_EXE="$(cygpath -m "$exe")"
+          export FLATBOI_BIN="$(cygpath -m "$(dirname "$exe")")"
+          export MINGW_BIN="$(cygpath -m /ucrt64/bin)"
+          export DEMO_BIN="$(cygpath -m personal-test/bin)"
+          export OBJDUMP="$(cygpath -m "$(command -v objdump)")"
+          cat > collect-runtime.cmake <<'CMAKE'
+          set(CMAKE_GET_RUNTIME_DEPENDENCIES_PLATFORM windows+pe)
+          set(CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL objdump)
+          set(CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND "$ENV{OBJDUMP}")
+          file(GET_RUNTIME_DEPENDENCIES
+            EXECUTABLES "$ENV{FLATBOI_EXE}"
+            DIRECTORIES "$ENV{FLATBOI_BIN}" "$ENV{MINGW_BIN}"
+            PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
+            POST_EXCLUDE_REGEXES ".*[/\\\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\\\].*"
+            RESOLVED_DEPENDENCIES_VAR deps
+            UNRESOLVED_DEPENDENCIES_VAR missing)
+          if(missing)
+            message(FATAL_ERROR "Unresolved runtime dependencies: ${missing}")
+          endif()
+          foreach(dep IN LISTS deps)
+            file(COPY "${dep}" DESTINATION "$ENV{DEMO_BIN}")
+          endforeach()
+          CMAKE
+          cmake -P collect-runtime.cmake
+          cp -r volume-cartographer/core/test/data/segments/20241113070770 personal-test/input
+          cp volume-cartographer/LICENSE personal-test/licenses/VC3D-GPL-3.txt
+          cp LICENSE personal-test/licenses/Villa-MIT.txt
+          if [ -d /ucrt64/share/licenses ]; then cp -r /ucrt64/share/licenses personal-test/licenses/MSYS2; fi
+          pacman -Q > personal-test/licenses/msys2-package-versions.txt
+          printf 'Source: https://github.com/Argymag/villa/tree/%s\nUpstream: https://github.com/ScrollPrize/villa\nMSYS2 packages and source information: https://packages.msys2.org/\n' "$(git rev-parse HEAD)" > personal-test/SOURCE.txt
+          cat > personal-test/RUN_TEST.cmd <<'BAT'
+          @echo off
+          setlocal
+          cd /d "%~dp0"
+          set OMP_NUM_THREADS=2
+          set WANDB_DISABLED=1
+          set "OUT=flattened-%RANDOM%-%RANDOM%"
+          "bin\flatboi.exe" "input" --output=%OUT% 2 > test-result.txt 2>&1
+          set "RC=%ERRORLEVEL%"
+          type test-result.txt
+          if not "%RC%"=="0" goto fail
+          if not exist "%OUT%\x.tif" goto fail
+          if not exist "%OUT%\y.tif" goto fail
+          if not exist "%OUT%\z.tif" goto fail
+          echo PASS: output folder %OUT%
+          echo PASS: output folder %OUT% >> test-result.txt
+          pause
+          exit /b 0
+          :fail
+          echo FAIL: see test-result.txt
+          pause
+          exit /b 1
+          BAT
+      - name: Verify portable bundle outside MSYS2
+        shell: pwsh
+        run: |
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:OMP_NUM_THREADS = '2'
+          $env:WANDB_DISABLED = '1'
+          Push-Location personal-test
+          & .\bin\flatboi.exe input --output=smoke-flat 2
+          if ($LASTEXITCODE -ne 0) { throw "Portable executable failed: $LASTEXITCODE" }
+          foreach ($axis in 'x','y','z') {
+            if (-not (Test-Path "smoke-flat\$axis.tif")) { throw "Missing $axis.tif" }
+          }
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatboi-windows-personal-test
+          path: personal-test/
+          if-no-files-found: error
+          retention-days: 7
