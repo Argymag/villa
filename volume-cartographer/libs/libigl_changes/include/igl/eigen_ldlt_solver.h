@@ -14,6 +14,7 @@
 
 namespace igl
 {
+// Expects a full-stored symmetric positive definite sparse matrix.
 class EigenSlimLDLT
 {
 public:
@@ -165,7 +166,7 @@ private:
     const StorageIndex* outer = matrix.outerIndexPtr();
     const StorageIndex* inner = matrix.innerIndexPtr();
     return std::equal(outer_starts_.begin(), outer_starts_.end(), outer) &&
-           std::equal(inner_indices_.begin(), inner_indices_.end(), inner);
+           (inner_indices_.empty() || std::equal(inner_indices_.begin(), inner_indices_.end(), inner));
   }
 
   void analyzePatternCompressed(const MatrixType& matrix)

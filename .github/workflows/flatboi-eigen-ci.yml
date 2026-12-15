@@ -41,7 +41,7 @@ jobs:
             -DVC_TESTING=OFF -DVC_BUILD_APPS=OFF -DVC_BUILD_FLATBOI=ON \
             -DFLATBOI_BUILD_SLIM_TESTS=ON -DFLATBOI_USE_PASTIX=${{ matrix.solver }}
           cmake --build build/verify-flatboi --target flatboi check_slim_assembly -j2
-      - name: Real segment smoke test
+      - name: Real segment 20-iteration comparison
         shell: bash
         run: |
           set -euo pipefail
@@ -50,13 +50,16 @@ jobs:
           test -n "$exe"
           PASTIX_NUM_THREADS=2 OMP_NUM_THREADS=2 "$exe" \
             volume-cartographer/core/test/data/segments/20241113070770 \
-            --output=results/flat 2 2>&1 | tee results/flatboi.log
+            --output=results/flat 20 2>&1 | tee results/flatboi.log
           for axis in x y z; do test -s "results/flat/$axis.tif"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: linux-pastix-${{ matrix.solver }}
-          path: results/flatboi.log
+          path: |
+            results/flatboi.log
+            results/flat_energies_flatboi.txt
+            results/flat_heat_ranges.txt
           if-no-files-found: warn
           retention-days: 7
   windows:
@@ -92,7 +95,7 @@ jobs:
           pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-concurrentqueue mingw-w64-ucrt-x86_64-blosc2
           cmake --preset ci-windows-mingw -DVC_BUILD_FLATBOI=ON -DFLATBOI_USE_PASTIX=OFF -DFLATBOI_BUILD_SLIM_TESTS=ON -DVC_TESTING=OFF
           cmake --build build/ci-windows-mingw --target flatboi check_slim_assembly -j2
-      - name: Real segment smoke test
+      - name: Real segment 20-iteration comparison
         shell: C:\msys64\usr\bin\bash.exe -leo pipefail {0}
         env:
           MSYSTEM: UCRT64
@@ -103,12 +106,15 @@ jobs:
           mkdir -p results
           exe=$(find volume-cartographer/build/ci-windows-mingw -type f -name flatboi.exe -print -quit)
           test -n "$exe"
-          OMP_NUM_THREADS=2 "$exe" volume-cartographer/core/test/data/segments/20241113070770 --output=results/flat 2 2>&1 | tee results/flatboi.log
+          OMP_NUM_THREADS=2 "$exe" volume-cartographer/core/test/data/segments/20241113070770 --output=results/flat 20 2>&1 | tee results/flatboi.log
           for axis in x y z; do test -s "results/flat/$axis.tif"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-eigen
-          path: results/flatboi.log
+          path: |
+            results/flatboi.log
+            results/flat_energies_flatboi.txt
+            results/flat_heat_ranges.txt
           if-no-files-found: warn
           retention-days: 7

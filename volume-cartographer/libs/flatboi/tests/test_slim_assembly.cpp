@@ -575,6 +575,54 @@ TEST_CASE("SLIM free-boundary solve maintains energy descent, positive orientati
     }
 }
 
+TEST_CASE("EigenSlimLDLT rejects nonpositive pivots and empty patterns")
+{
+    using M = Eigen::SparseMatrix<double>;
+    igl::EigenSlimLDLT solver;
+    M indefinite(2, 2);
+    indefinite.insert(0, 0) = 2.0;
+    indefinite.insert(1, 1) = -1.0;
+    indefinite.makeCompressed();
+    rejects<std::runtime_error>([&] { solver.factorize(indefinite); }, "non-positive pivot");
+    require(!solver.isFactorized(), "Indefinite factorization retained");
+    M empty(2, 2);
+    empty.makeCompressed();
+    solver.analyzePattern(empty);
+    rejects<std::runtime_error>([&] { solver.factorize(empty); }, "EigenSlimLDLT:");
+    require(!solver.isFactorized(), "Empty factorization retained");
+}
+
+TEST_CASE("EigenSlimLDLT accepts uncompressed SPD and checks extreme residual scales")
+{
+    using M = Eigen::SparseMatrix<double>;
+    using V = Eigen::VectorXd;
+    M identity(2, 2);
+    identity.insert(0, 0) = 1.0;
+    identity.insert(1, 1) = 1.0;
+    identity.uncompress();
+    require(!identity.isCompressed(), "Expected uncompressed fixture");
+    igl::EigenSlimLDLT solver;
+    solver.analyzePattern(identity);
+    solver.factorize(identity);
+    const V rhs = V::Ones(2);
+    igl::EigenSlimLDLT::verifyResidual(identity, rhs, solver.solve(rhs), 1e-12, 1e-12);
+    for (double scale : {1e-200, 1.0, 1e200}) {
+        const V b = V::Constant(2, scale), x = V::Zero(2);
+        const auto m = igl::EigenSlimLDLT::computeResidualMetrics(identity, b, x);
+        require(std::abs(m.relative_residual - 1.0) < 1e-12 &&
+                std::abs(m.backward_error - 1.0) < 1e-12, "Incorrect residual at extreme scale");
+        rejects<std::runtime_error>([&] { igl::EigenSlimLDLT::verifyResidual(identity, b, x); },
+                                    "residual check failed");
+        const auto exact = igl::EigenSlimLDLT::verifyResidual(identity, b, b);
+        require(exact.relative_residual == 0.0 && exact.backward_error == 0.0, "Exact solution rejected");
+    }
+    M huge(2, 2);
+    huge.insert(0, 0) = 1e308;
+    huge.insert(1, 1) = 1e308;
+    const V b = V::Constant(2, 1e308), x = V::Ones(2);
+    rejects<std::runtime_error>([&] { igl::EigenSlimLDLT::verifyResidual(huge, b, x); }, "overflow");
+}
+
 std::pair<Eigen::Index, Eigen::Index> check_real_surface(const char* path)
 {
     Eigen::MatrixXd v, tc, n;
