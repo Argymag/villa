@@ -51,7 +51,7 @@ jobs:
           mkdir -p results
           exe=$(find volume-cartographer/build/ci-windows-mingw -type f -name flatboi.exe -print -quit)
           test -n "$exe"
-          OMP_NUM_THREADS=2 "$exe" volume-cartographer/core/test/data/segments/20241113070770 --output=results/flat 2 2>&1 | tee results/flatboi.log
+          OMP_NUM_THREADS=2 "$exe" volume-cartographer/core/test/data/segments/20241113070770 --output=results/flat 20 2>&1 | tee results/flatboi.log
           for axis in x y z; do test -s "results/flat/$axis.tif"; done
       - name: Prepare portable test bundle
         shell: C:\msys64\usr\bin\bash.exe -leo pipefail {0}
@@ -102,7 +102,7 @@ jobs:
           set OMP_NUM_THREADS=2
           set WANDB_DISABLED=1
           set "OUT=flattened-%RANDOM%-%RANDOM%"
-          "bin\flatboi.exe" "input" --output=%OUT% 2 > test-result.txt 2>&1
+          "bin\flatboi.exe" "input" --output=%OUT% 20 > test-result.txt 2>&1
           set "RC=%ERRORLEVEL%"
           type test-result.txt
           if not "%RC%"=="0" goto fail
@@ -125,7 +125,7 @@ jobs:
           $env:OMP_NUM_THREADS = '2'
           $env:WANDB_DISABLED = '1'
           Push-Location personal-test
-          & .\bin\flatboi.exe input --output=smoke-flat 2
+          & .\bin\flatboi.exe input --output=smoke-flat 20
           if ($LASTEXITCODE -ne 0) { throw "Portable executable failed: $LASTEXITCODE" }
           foreach ($axis in 'x','y','z') {
             if (-not (Test-Path "smoke-flat\$axis.tif")) { throw "Missing $axis.tif" }
@@ -133,7 +133,7 @@ jobs:
           Pop-Location
       - uses: actions/upload-artifact@v4
         with:
-          name: flatboi-windows-personal-test
+          name: flatboi-windows-personal-test-v2
           path: personal-test/
           if-no-files-found: error
           retention-days: 7
